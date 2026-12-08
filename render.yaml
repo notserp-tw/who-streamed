@@ -1,0 +1,15 @@
+# Render Blueprint: one free Node web service running the game server.
+# Render asks for the two Spotify values when you create the Blueprint.
+services:
+  - type: web
+    name: who-streamed
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: SPOTIFY_CLIENT_ID
+        sync: false
+      - key: SPOTIFY_CLIENT_SECRET
+        sync: false

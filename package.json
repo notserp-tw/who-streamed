@@ -1,0 +1,15 @@
+{
+  "name": "who-streamed",
+  "version": "0.2.0",
+  "description": "Online party game: guess whose Spotify a song came from.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
