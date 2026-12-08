@@ -6,7 +6,10 @@ A neon pixel-art party game. Everyone joins a room on their own phone, connects 
 - Pixel-art avatar builder with 12 slots: skin (12), hairstyles (25), hair colour (16), eyes (14), mouth (13), face details like beards, freckles, scars and face paint (14), headwear and accessories (25), outfits (18), outfit colour (16), accent colour (16), animated effects like sparkles, flames, glitch and code rain (19), and backdrops including patterned ones (16)
 - 22 achievements that unlock 45 of those items: win games, go unguessed, guess fast, spot the fake, host a full game, play late at night and more. Progress is saved in each player's browser, so clearing site data or switching devices starts it over
 - Cyberpunk DJ look: animated pixel city with rain, CRT scanlines, VHS round intros, DJ deck song card, 8-bit sound effects (mute button top right)
-- 5 round types: Who Streamed It?, On Repeat, Guilty Pleasure (double points), Shared Taste, Two Tracks and a Lie
+- Two modes, picked by the host in the lobby:
+  - **Classic**: 5 round types (Who Streamed It?, On Repeat, Guilty Pleasure, Shared Taste, Two Tracks and a Lie)
+  - **Impostor**: Real or Decoy? (decoy songs by artists people in the room listen to; claim your own songs, call out decoys), Impostor (one player is secretly told to fake ownership while the real owner hides), and Find Yours (everyone gets a private lineup and has to find their own song)
+- Songs start playing automatically (Spotify's embed controller). The host can choose to play music on everyone's device or only on the host's device for in-person parties; each player also has a MUSIC on/off toggle. Safari blocks autoplay until you tap, so a "Tap to play" button appears when needed
 - Timed voting with live "who's voted" status, speed bonus, ghost bonus for the owner if nobody guesses them
 - Private swaps: when your song comes up, only you get a few seconds to swap it out (2 per game)
 - Reveal screen, live scoreboard, word reactions, final podium with awards

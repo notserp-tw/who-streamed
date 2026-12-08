@@ -24,6 +24,8 @@ const REVEAL_MS = 14000;    // reveal screen before auto-advance
 const MAX_PLAYERS = 12;
 const ROOM_TTL_MS = 10 * 60 * 1000;
 const TYPES = ['who', 'repeat', 'guilty', 'shared', 'lie'];
+const ITYPES = ['decoy', 'mole', 'findyours'];   // Impostor mode rounds
+const DECOY = '__decoy';
 const REACTS = ['LOL', 'OMG', 'FIRE', 'RIP', 'GG', 'SUS'];
 const SRCS = ['short', 'medium', 'long', 'recent', 'liked', 'playlist', 'pick'];
 const AVK = { skin: 12, hair: 25, hairColor: 16, eyes: 14, mouth: 13, face: 14, extra: 25, outfit: 18, shirt: 16, accent: 16, flair: 19, bg: 16 };
@@ -154,7 +156,7 @@ const humans = room => [...room.players.values()].filter(p => !p.bot);
 const active = room => [...room.players.values()].filter(p => p.bot || p.connected);
 
 function makeRoom() {
-  const room = { code: newCode(), hostId: null, players: new Map(), settings: { rounds: 10, timer: 20, types: Object.fromEntries(TYPES.map(t => [t, true])) }, game: null, timer: null, seq: 0, cleanup: null };
+  const room = { code: newCode(), hostId: null, players: new Map(), settings: { mode: 'classic', rounds: 10, timer: 20, audio: 'all', types: Object.fromEntries(TYPES.map(t => [t, true])), itypes: Object.fromEntries(ITYPES.map(t => [t, true])) }, game: null, timer: null, seq: 0, cleanup: null };
   rooms.set(room.code, room);
   return room;
 }
@@ -219,14 +221,22 @@ function view(room, pid) {
   const c = G.cur;
   if (c && G.phase !== 'final') {
     v.cur = { type: c.type, subject: c.subject || null, ownersCount: c.owners.length, voted: Object.keys(c.votes) };
+    if (c.type === 'mole' && G.phase !== 'reveal') v.cur.role = pid === c.owners[0] ? 'owner' : pid === c.mole ? 'impostor' : 'detective';
+    if (c.type === 'findyours') v.cur.voters = Object.keys(c.lineups);
     if (G.phase !== 'drop') {
       v.cur.track = c.track ? pub(c.track) : null;
-      v.cur.items = c.items ? c.items.map(i => pub(i.t)) : null;
+      v.cur.items = c.type === 'findyours' ? (c.lineups[pid] || []).map(pub) : c.items ? c.items.map(i => pub(i.t)) : null;
       v.cur.myVote = c.votes[pid]?.v ?? null;
     }
     if (G.phase === 'reveal') {
       v.cur.owners = c.owners;
       v.cur.lines = c.type === 'lie' ? { [c.owners[0]]: srcLine(c.items.find(i => i.t.id === c.fake).t) } : Object.fromEntries(c.owners.map(o => [o, srcLine(c.per[o])]));
+      if (c.type === 'decoy') { v.cur.decoy = c.decoy; v.cur.fan = c.fan || null; }
+      if (c.type === 'mole') v.cur.mole = c.mole;
+      if (c.type === 'findyours') {
+        v.cur.mine = Object.fromEntries(Object.entries(c.mine).map(([k, t]) => [k, pub(t)]));
+        v.cur.names = Object.fromEntries(Object.values(c.lineups).flat().map(t => [t.id, t.name]));
+      }
       v.cur.fake = c.fake || null;
       v.cur.votes = Object.fromEntries(Object.entries(c.votes).map(([k, x]) => [k, x.v]));
       v.cur.res = c.res;
@@ -293,19 +303,75 @@ function makeRound(room) {
   c.votes = {};
   return c;
 }
+// Decoys: songs by artists people in the room listen to, that nobody in the room has.
+async function buildDecoys(room) {
+  const have = new Set(), fans = {};
+  for (const p of room.players.values()) for (const t of p.tracks) { have.add(t.id); if (t.a0) (fans[t.a0] ||= new Set()).add(p.id); }
+  const artists = shuffle(Object.keys(fans)).slice(0, 8);
+  const lists = await Promise.all(artists.map(a => spSearch(`artist:"${a}"`, 10).catch(() => [])));
+  const out = [];
+  lists.forEach((ts, i) => shuffle(ts.filter(t => !have.has(t.id))).slice(0, 3).forEach(t => { have.add(t.id); out.push({ t, fan: pick([...fans[artists[i]]]) }); }));
+  return shuffle(out);
+}
+function makeImpostorRound(room) {
+  const G = room.game, m = poolMap(room), players = [...room.players.values()];
+  const free = [...m.values()].filter(e => !G.used.includes(e.t.id));
+  const single = free.filter(e => e.owners.length === 1);
+  const own = e => e.per[e.owners[0]];
+  const decoys = (G.decoys || []).filter(d => !G.used.includes(d.t.id));
+  const withSongs = players.filter(p => p.tracks.some(t => !G.used.includes(t.id)));
+  const all = [];
+  if (single.length || decoys.length) all.push(['decoy', 3]);
+  if (single.length && players.length >= 3) all.push(['mole', 3]);
+  if (withSongs.length >= 2) all.push(['findyours', 2]);
+  if (!all.length) return null;
+  const on = room.settings.itypes, opts = all.filter(o => on[o[0]]).length ? all.filter(o => on[o[0]]) : all;
+  let type = weighted(opts);
+  if (type === G.lastType && opts.length > 1) type = weighted(opts);
+  let c;
+  if (type === 'decoy') {
+    if (decoys.length && (!single.length || Math.random() < .4)) { const d = pick(decoys); c = { type, decoy: true, track: d.t, fan: d.fan, owners: [], per: {} }; G.used.push(d.t.id); }
+    else { const e = pick(single); c = { type, decoy: false, track: own(e), owners: [...e.owners], per: e.per }; G.used.push(e.t.id); }
+  } else if (type === 'mole') {
+    const e = pick(single), o = e.owners[0];
+    const cands = players.filter(p => p.id !== o && !p.bot && p.connected);
+    const imp = pick(cands.length ? cands : players.filter(p => p.id !== o));
+    c = { type, track: own(e), owners: [o], per: e.per, mole: imp.id };
+    G.used.push(e.t.id);
+  } else {
+    const lineups = {}, mine = {};
+    for (const p of withSongs) {
+      const mineT = pick(p.tracks.filter(t => !G.used.includes(t.id)));
+      const others = shuffle([...m.values()].filter(e => !e.owners.includes(p.id)).map(e => e.t)).slice(0, 3);
+      if (!mineT || !others.length) continue;
+      lineups[p.id] = shuffle([mineT, ...others]); mine[p.id] = mineT;
+    }
+    if (!Object.keys(lineups).length) return null;
+    Object.values(mine).forEach(t => G.used.push(t.id));
+    c = { type, lineups, mine, owners: [], per: {} };
+  }
+  G.lastType = type;
+  c.votes = {};
+  return c;
+}
 function startGame(room) {
   const ready = [...room.players.values()].filter(p => p.tracks.length >= 3);
   if (ready.length < 2) return 'You need at least 2 players with 3 or more songs each.';
-  const G = { round: 0, total: room.settings.rounds, scores: {}, prevScores: {}, st: {}, used: [], cur: null, phase: 'drop', deadline: 0, lastType: '' };
+  const G = { mode: room.settings.mode, round: 0, total: room.settings.rounds, scores: {}, prevScores: {}, st: {}, used: [], cur: null, phase: 'drop', deadline: 0, lastType: '', decoys: [] };
   for (const p of room.players.values()) { ensureStats(G, p.id); p.vetoes = 2; }
   room.game = G;
-  nextRound(room);
+  if (G.mode === 'impostor' && room.settings.itypes.decoy && SEARCH_OK) {
+    // fetch decoys first; the lobby shows a short "mixing in decoys" screen
+    G.phase = 'prep'; broadcast(room);
+    Promise.race([buildDecoys(room).catch(() => []), new Promise(r => setTimeout(() => r([]), 8000))])
+      .then(d => { G.decoys = d; if (room.game === G && G.phase === 'prep') nextRound(room); });
+  } else nextRound(room);
   return '';
 }
 function nextRound(room) {
   const G = room.game;
   if (G.round >= G.total) return endGame(room);
-  const c = makeRound(room);
+  const c = G.mode === 'impostor' ? makeImpostorRound(room) : makeRound(room);
   if (!c) return endGame(room);
   G.round++; G.cur = c; G.phase = 'drop'; G.deadline = Date.now() + DROP_MS;
   // private swap offer for single-owner rounds
@@ -327,6 +393,8 @@ function beginVote(room) {
       let v;
       if (c.type === 'shared') v = shuffle([...room.players.keys()].filter(x => x !== b.id)).slice(0, c.owners.length);
       else if (c.type === 'lie') v = pick(c.items).t.id;
+      else if (c.type === 'findyours') { if (!c.lineups[b.id]) return; v = pick(c.lineups[b.id]).id; }
+      else if (c.type === 'decoy') v = Math.random() < .25 ? DECOY : pick([...room.players.keys()]);
       else v = pick([...room.players.keys()]);
       c.votes[b.id] = { v, at: Date.now() };
       if (allVoted(room)) endVote(room); else broadcast(room);
@@ -334,7 +402,7 @@ function beginVote(room) {
   }
   broadcast(room);
 }
-function allVoted(room) { const c = room.game.cur; const a = active(room); return a.length > 0 && a.every(p => c.votes[p.id]); }
+function allVoted(room) { const c = room.game.cur; const a = active(room).filter(p => c.type !== 'findyours' || c.lineups[p.id]); return a.length > 0 && a.every(p => c.votes[p.id]); }
 function endVote(room) {
   const G = room.game; if (G.phase !== 'vote') return;
   G.prevScores = { ...G.scores };
@@ -367,6 +435,46 @@ function score(room) {
       else add(v, 0, c.votes[v] ? '' : 'No vote', false);
     }
     if (!n) add(c.subject, 75, 'Fooled everyone');
+  } else if (c.type === 'decoy') {
+    const o = c.owners[0];
+    for (const v of ids) {
+      const vote = c.votes[v]?.v;
+      if (c.decoy) {
+        if (vote === DECOY) { const s = speed(v); add(v, 100 + s, 'Caught the decoy' + (s ? ` · +${s} speed` : ''), true); correct(v); }
+        else if (vote === v) add(v, -50, 'Claimed a fake', false);
+        else add(v, 0, vote ? '' : 'No vote', false);
+      } else if (v === o) {
+        if (vote === o) add(v, 100, 'Claimed their song', true);
+        else if (vote === DECOY) add(v, -50, 'Called their own song a decoy', false);
+        else add(v, 0, vote ? 'Disowned their song' : 'No vote', false);
+      } else if (vote === o) { const s = speed(v); add(v, 100 + s, s ? `+${s} speed` : '', true); correct(v); }
+      else if (vote === v) add(v, -50, 'Claimed it, but it was not theirs', false);
+      else add(v, 0, vote ? '' : 'No vote', false);
+    }
+    if (!c.decoy) { const elig = ids.filter(x => x !== o), right = elig.filter(x => c.votes[x]?.v === o); G.st[o].owned++; G.st[o].seen += elig.length; G.st[o].fooled += elig.length - right.length; }
+  } else if (c.type === 'mole') {
+    const o = c.owners[0], imp = c.mole;
+    let fooled = 0, missed = 0;
+    for (const v of ids) {
+      if (v === o || v === imp) continue;
+      const vote = c.votes[v]?.v;
+      if (vote === o) { const s = speed(v); add(v, 100 + s, s ? `+${s} speed` : 'Found the owner', true); correct(v); }
+      else { missed++; if (vote === imp) { fooled++; add(v, 0, 'Fooled by the impostor', false); } else add(v, 0, vote ? '' : 'No vote', false); }
+    }
+    add(imp, 75 * fooled, fooled ? `Impostor: fooled ${fooled}` : 'Impostor: nobody bought it', null);
+    add(o, 50 * missed, missed ? `Owner: hidden from ${missed}` : 'Owner: got found', null);
+  } else if (c.type === 'findyours') {
+    const ownerOf = id => [...room.players.values()].find(p => p.tracks.some(t => t.id === id))?.id;
+    for (const v of ids) {
+      if (!c.lineups[v]) continue;
+      const vote = c.votes[v]?.v;
+      if (vote === c.mine[v].id) { const s = speed(v); add(v, 100 + s, s ? `Found theirs · +${s} speed` : 'Found theirs', true); correct(v); }
+      else {
+        add(v, 0, vote ? 'Picked someone else’s' : 'No vote', false);
+        const ow = vote && ownerOf(vote);
+        if (ow && ow !== v) add(ow, 25, 'Their song fooled someone');
+      }
+    }
   } else {
     const mult = c.type === 'guilty' ? 2 : 1, o = c.owners[0];
     const elig = ids.filter(v => v !== o), right = elig.filter(v => c.votes[v]?.v === o);
@@ -444,8 +552,15 @@ function handle(ws, m) {
       return broadcast(room);
     }
     case 'settings': {
-      if (!isHost || (G && G.phase !== 'final')) return;
+      if (!isHost) return;
       const s = room.settings;
+      if (['all', 'host'].includes(m.audio)) s.audio = m.audio;   // can change mid-game
+      if (G && G.phase !== 'final') return broadcast(room);
+      if (['classic', 'impostor'].includes(m.mode)) s.mode = m.mode;
+      if (m.itypes && typeof m.itypes === 'object') {
+        const nt = Object.fromEntries(ITYPES.map(k => [k, !!m.itypes[k]]));
+        if (Object.values(nt).some(Boolean)) s.itypes = nt;
+      }
       if ([5, 8, 10, 15, 20].includes(+m.rounds)) s.rounds = +m.rounds;
       if ([10, 15, 20, 30, 45].includes(+m.timer)) s.timer = +m.timer;
       if (m.types && typeof m.types === 'object') {
@@ -468,6 +583,8 @@ function handle(ws, m) {
         v = [...new Set((Array.isArray(v) ? v : []).filter(x => room.players.has(x)))];
         if (!v.length) { delete c.votes[p.id]; return broadcast(room); }
       } else if (c.type === 'lie') { if (!c.items.some(i => i.t.id === v)) return; }
+      else if (c.type === 'findyours') { if (!(c.lineups[p.id] || []).some(t => t.id === v)) return; }
+      else if (c.type === 'decoy') { if (v !== DECOY && !room.players.has(v)) return; }
       else if (!room.players.has(v)) return;
       c.votes[p.id] = { v, at: Date.now() };
       if (allVoted(room)) return endVote(room);
