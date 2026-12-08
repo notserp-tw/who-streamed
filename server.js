@@ -15,6 +15,9 @@ const CLIENT_ID = (process.env.SPOTIFY_CLIENT_ID || '').trim();
 const CLIENT_SECRET = (process.env.SPOTIFY_CLIENT_SECRET || '').trim();
 const SEARCH_OK = !!(CLIENT_ID && CLIENT_SECRET);
 const PUB = path.join(__dirname, 'public');
+// Overridable only so tests can point at a mock Spotify.
+const ACCOUNTS_URL = process.env.SPOTIFY_ACCOUNTS_URL || 'https://accounts.spotify.com';
+const API_URL = process.env.SPOTIFY_API_URL || 'https://api.spotify.com';
 
 const DROP_MS = 4500;       // "next song" card; owner may swap during this
 const REVEAL_MS = 14000;    // reveal screen before auto-advance
@@ -22,7 +25,7 @@ const MAX_PLAYERS = 12;
 const ROOM_TTL_MS = 10 * 60 * 1000;
 const TYPES = ['who', 'repeat', 'guilty', 'shared', 'lie'];
 const REACTS = ['LOL', 'OMG', 'FIRE', 'RIP', 'GG', 'SUS'];
-const SRCS = ['short', 'medium', 'long', 'recent', 'liked', 'pick'];
+const SRCS = ['short', 'medium', 'long', 'recent', 'liked', 'playlist', 'pick'];
 const AVK = { skin: 12, hair: 25, hairColor: 16, eyes: 14, mouth: 13, face: 14, extra: 25, outfit: 18, shirt: 16, accent: 16, flair: 19, bg: 16 };
 const BOTS = [
   { name: 'Pop Penny', artists: ['Sabrina Carpenter', 'Chappell Roan', 'Olivia Rodrigo', 'Dua Lipa'] },
@@ -80,9 +83,9 @@ const toTrack = (t, src, rank) => (t && t.id) ? cleanTrack({
   art: (t.album?.images?.[1] || t.album?.images?.[0])?.url || '', src: [src], rank: { [src]: rank }
 }) : null;
 const pub = t => t && { id: t.id, name: t.name, artists: t.artists, art: t.art };
-const SRCL = { short: 'top songs this month', medium: 'top songs (last 6 months)', long: 'all-time top songs', recent: 'Recently played', liked: 'In their Liked Songs', pick: 'Picked by hand' };
+const SRCL = { short: 'top songs this month', medium: 'top songs (last 6 months)', long: 'all-time top songs', recent: 'Recently played', liked: 'In their Liked Songs', playlist: 'From a playlist they shared', pick: 'Picked by hand' };
 function srcLine(t) {
-  const s = ['short', 'medium', 'long', 'liked', 'recent', 'pick'].find(x => t.src.includes(x)) || 'pick';
+  const s = ['short', 'medium', 'long', 'liked', 'recent', 'playlist', 'pick'].find(x => t.src.includes(x)) || 'pick';
   return ['short', 'medium', 'long'].includes(s) ? `#${(t.rank[s] ?? 0) + 1} in their ${SRCL[s]}` : SRCL[s];
 }
 
@@ -90,7 +93,7 @@ function srcLine(t) {
 let cc = { token: '', exp: 0 };
 async function ccToken() {
   if (Date.now() < cc.exp - 60000) return cc.token;
-  const r = await fetch('https://accounts.spotify.com/api/token', {
+  const r = await fetch(ACCOUNTS_URL + '/api/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: 'Basic ' + Buffer.from(CLIENT_ID + ':' + CLIENT_SECRET).toString('base64') },
     body: 'grant_type=client_credentials'
@@ -102,10 +105,45 @@ async function ccToken() {
 }
 async function spSearch(q, limit = 10, src = 'pick') {
   const t = await ccToken();
-  const r = await fetch(`https://api.spotify.com/v1/search?type=track&limit=${limit}&q=${encodeURIComponent(q)}`, { headers: { Authorization: 'Bearer ' + t } });
+  const r = await fetch(`${API_URL}/v1/search?type=track&limit=${limit}&q=${encodeURIComponent(q)}`, { headers: { Authorization: 'Bearer ' + t } });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error('Spotify search: ' + (j.error?.message || r.status));
   return (j.tracks?.items || []).map((x, k) => toTrack(x, src, k)).filter(Boolean);
+}
+
+// Public playlists, read with the app's own credentials (no player login, so no allowlist).
+function playlistId(input) {
+  const s = String(input || '').trim();
+  const m = s.match(/playlist[/:]([A-Za-z0-9]{10,40})/) || s.match(/^([A-Za-z0-9]{22})$/);
+  return m ? m[1] : null;
+}
+async function spGet(path, token) {
+  const r = await fetch(API_URL + path, { headers: { Authorization: 'Bearer ' + token } });
+  const j = await r.json().catch(() => ({}));
+  return { ok: r.ok, status: r.status, j };
+}
+async function spPlaylist(id) {
+  const t = await ccToken();
+  const meta = await spGet(`/v1/playlists/${id}?fields=name,owner(display_name)`, t);
+  if (!meta.ok) {
+    const e = new Error(meta.status === 404 ? 'not-found' : meta.status === 403 ? 'forbidden' : 'spotify-' + meta.status);
+    e.code = meta.status; throw e;
+  }
+  const tracks = [];
+  let base = `/v1/playlists/${id}/items`;   // current endpoint (Feb 2026); older apps used /tracks
+  for (let offset = 0; offset < 200; offset += 50) {
+    let page = await spGet(`${base}?limit=50&offset=${offset}`, t);
+    if (!page.ok && page.status === 404 && offset === 0) { base = `/v1/playlists/${id}/tracks`; page = await spGet(`${base}?limit=50&offset=${offset}`, t); }
+    if (!page.ok) { const e = new Error(page.status === 403 ? 'forbidden' : 'spotify-' + page.status); e.code = page.status; throw e; }
+    const items = page.j.items || [];
+    items.forEach(it => {
+      const tr = it.item || it.track;
+      if (tr && tr.type !== 'episode' && !tr.is_local) { const x = toTrack(tr, 'playlist', tracks.length); if (x) tracks.push(x); }
+    });
+    if (!page.j.next || items.length < 50) break;
+  }
+  const seen = new Set();
+  return { name: String(meta.j.name || 'Playlist').slice(0, 100), owner: String(meta.j.owner?.display_name || '').slice(0, 60), tracks: tracks.filter(x => !seen.has(x.id) && seen.add(x.id)) };
 }
 
 /* ---------- rooms ---------- */
@@ -402,7 +440,7 @@ function handle(ws, m) {
     case 'tracks': {
       const seen = new Set();
       p.tracks = (Array.isArray(m.tracks) ? m.tracks : []).slice(0, 250).map(cleanTrack).filter(x => x && !seen.has(x.id) && seen.add(x.id));
-      p.source = m.source === 'spotify' ? 'spotify' : 'manual';
+      p.source = ['spotify', 'playlist'].includes(m.source) ? m.source : 'manual';
       return broadcast(room);
     }
     case 'settings': {
@@ -466,6 +504,20 @@ function handle(ws, m) {
       if (!REACTS.includes(m.e) || Date.now() - p.lastReact < 350) return;
       p.lastReact = Date.now();
       for (const x of room.players.values()) if (x.ws) send(x.ws, { t: 'react', pid: p.id, e: m.e });
+      return;
+    }
+    case 'playlist': {
+      if (!SEARCH_OK) return send(ws, { t: 'playlist', error: 'Playlist links are off: the server has no Spotify client secret.' });
+      if (Date.now() - (p.lastList || 0) < 800) return send(ws, { t: 'playlist', error: 'One sec, still on the last one. Try again.' });
+      p.lastList = Date.now();
+      const id = playlistId(m.url);
+      if (!id) return send(ws, { t: 'playlist', error: "That doesn't look like a Spotify playlist link. In Spotify, open the playlist, tap Share, then Copy link." });
+      spPlaylist(id)
+        .then(r => send(ws, r.tracks.length ? { t: 'playlist', ...r } : { t: 'playlist', error: 'That playlist has no songs the game can use.' }))
+        .catch(e => send(ws, { t: 'playlist', error:
+          e.message === 'not-found' ? "Spotify couldn't find that playlist. Make sure it's public (on its page: ⋯ → Make public)." :
+          e.message === 'forbidden' ? "Spotify won't share this playlist with apps. Spotify-made playlists (Wrapped, On Repeat, Daily Mix, Discover Weekly) are blocked: add their songs to a playlist you made, make it public, and paste that link." :
+          'Spotify had a problem reading that playlist (' + e.message + '). Try again in a moment.' }));
       return;
     }
     case 'search': {

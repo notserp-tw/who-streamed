@@ -263,6 +263,12 @@ function onMsg(m) {
     case 'error': toast(m.msg); break;
     case 'vetoOffer': UI.veto = m; render(); break;
     case 'vetoDone': UI.veto = null; if (m.ok) award('coverup'); toast(m.ok ? 'Swapped. Nobody saw a thing.' : 'No other song to swap in, so it stays.'); render(); break;
+    case 'playlist':
+      if (UI.sheet?.mode !== 'playlist') break;
+      UI.sheet.loading = false;
+      if (m.error) { UI.sheet.error = m.error; }
+      else { MY = { tracks: m.tracks, hidden: [], source: 'playlist', list: m.name, owner: m.owner }; saveMy(); UI.sheet = { mode: 'review' }; }
+      UI.key = ''; render(); break;
     case 'search': if (UI.sheet?.mode === 'pick') { UI.sheet.results = m.items || []; UI.sheet.loading = false; if (m.error) toast(m.error); render(); } break;
     case 'react': floatReact(m.pid, m.e); break;
     case 'kicked': ST = null; ID.code = ''; saveId(); toast('The host removed you from the room.'); render(); break;
@@ -318,7 +324,7 @@ async function handleCallback() {
     res.forEach((x, i) => { if (x.status === 'fulfilled') (calls[i][2](x.value) || []).forEach((t, k) => all.push(toTrack(t, calls[i][1], k))); });
     const tracks = merge(all);
     if (!tracks.length) throw new Error('Logged in, but Spotify sent back no songs.');
-    MY = { tracks, hidden: [] }; saveMy();
+    MY = { tracks, hidden: [], source: 'spotify' }; saveMy();
     UI.sheet = { mode: 'review' };
   } catch (e) {
     toast((e.status === 403 ? "Spotify refused this account. The host has to add your Spotify email in the app's User Management (5 max). " : '') + e.message);
@@ -404,15 +410,16 @@ function vLobby() {
     </div>`;
   }).join('');
   const spBtn = CFG.clientId ? `<button class="btn ${me.count ? '' : 'p'}" data-act="spotify">${me.count && me.source === 'spotify' ? 'Reconnect Spotify' : 'Connect Spotify'}</button>` : '';
+  const listBtn = ST.search ? `<button class="btn ${me.count || CFG.clientId ? '' : 'p'}" data-act="playlist">Use a playlist</button>` : '';
   const pickBtn = ST.search ? `<button class="btn" data-act="pick">${me.count ? 'Pick songs instead' : 'No Spotify? Pick songs'}</button>` : '';
   let music;
   if (me.count) {
-    music = `<div class="musicbox">${REC}<div><h3 class="ny">${me.count} tracks loaded</h3><p class="mut">${me.source === 'spotify' ? 'From your Spotify history.' : 'Picked by hand.'} Only you can see the list.</p></div></div>
-      ${(MY.tracks.length || spBtn || pickBtn) ? `<div class="row" style="margin-top:14px">${MY.tracks.length ? `<button class="btn c" data-act="review">Review my songs</button>` : ''}${spBtn}${pickBtn}</div>` : ''}`;
+    music = `<div class="musicbox">${REC}<div><h3 class="ny">${me.count} tracks loaded</h3><p class="mut">${me.source === 'spotify' ? 'From your Spotify history.' : me.source === 'playlist' ? `From your playlist${MY.list ? ' “' + esc(MY.list) + '”' : ''}.` : 'Picked by hand.'} Only you can see the list.</p></div></div>
+      ${(MY.tracks.length || spBtn || listBtn || pickBtn) ? `<div class="row" style="margin-top:14px">${MY.tracks.length ? `<button class="btn c" data-act="review">Review my songs</button>` : ''}${spBtn}${listBtn}${pickBtn}</div>` : ''}`;
   } else {
     music = `<h3>Load your crate</h3><p class="mut">Your songs stay on your phone until one comes up in a round. You can hide any of them first.</p>
-      <div class="row" style="margin-top:12px">${spBtn}${pickBtn}</div>
-      ${CFG.clientId ? `<p class="mut" style="margin-top:10px">Spotify only lets in accounts the host added to the app's allowlist (5 max). Everyone else can pick songs.</p>` : ''}
+      <div class="row" style="margin-top:12px">${spBtn}${listBtn}${pickBtn}</div>
+      ${CFG.clientId ? `<p class="mut" style="margin-top:10px">Spotify login only works for accounts the host added to the app's allowlist (5 max). Anyone can use a public playlist or pick songs instead.</p>` : ''}
       ${!CFG.clientId && !ST.search ? `<p class="mut">This server has no Spotify keys set up yet, so there's no way to add songs.</p>` : ''}`;
   }
   const typeChips = Object.keys(TYPES).map(k => `<button class="tchip" data-act="type" data-k="${k}" aria-pressed="${!!s.types[k]}" ${host ? '' : 'disabled'}>${TYPES[k][0]}</button>`).join('');
@@ -443,11 +450,27 @@ function vLobby() {
 
 function vSheet() {
   const sh = UI.sheet;
+  if (sh.mode === 'playlist') {
+    return `<div class="modal"><div class="sheet" role="dialog" aria-label="Use a playlist">
+      <h2 class="nc">Use a playlist</h2>
+      <p class="mut">Paste a link to a public playlist you made: your favourites, your top songs, whatever you actually listen to. You'll get to hide songs before anyone sees them.</p>
+      <form class="row" data-form="playlist" style="margin-top:12px"><input id="listIn" class="grow" placeholder="https://open.spotify.com/playlist/…" value="${esc(sh.url)}" autocomplete="off" spellcheck="false"><button class="btn c" ${sh.loading ? 'disabled' : ''}>${sh.loading ? 'Loading…' : 'Load'}</button></form>
+      ${sh.error ? `<div class="hint" style="border-left-color:var(--red)">${esc(sh.error)}</div>` : ''}
+      <h4>How to get the link</h4>
+      <ol class="mut" style="margin:0;padding-left:20px">
+        <li>In Spotify, open one of your playlists.</li>
+        <li>Make sure it's public: tap ⋯ and choose <b>Make public</b> if you see it.</li>
+        <li>Tap ⋯ → <b>Share</b> → <b>Copy link</b>, then paste it here.</li>
+      </ol>
+      <p class="mut" style="margin-top:10px">Playlists Spotify makes for you (Wrapped, On Repeat, Daily Mix, Discover Weekly) can't be read by apps. To use one, select its songs, add them to a new playlist of your own, make that public, and share it.</p>
+      <div class="row end" style="margin-top:14px"><button class="btn" data-act="sheetClose">Cancel</button></div>
+    </div></div>`;
+  }
   if (sh.mode === 'review') {
     const vis = MY.tracks.filter(t => !MY.hidden.includes(t.id)).length;
     const rows = MY.tracks.map(t => { const off = MY.hidden.includes(t.id); return `<div class="trow ${off ? 'off' : ''}">${trow(t, `<button class="btn sm" data-act="hide" data-id="${esc(t.id)}">${off ? 'Show' : 'Hide'}</button>`)}</div>`; }).join('');
     return `<div class="modal"><div class="sheet" role="dialog" aria-label="Your songs">
-      <h2 class="nc">Your crate</h2><p class="mut">Only you can see this. Hide anything you'd rather keep to yourself; hidden songs never leave your phone.</p>
+      <h2 class="nc">Your crate</h2>${MY.source === 'playlist' && MY.list ? `<p class="ny" style="font-weight:700">From “${esc(MY.list)}”${MY.owner ? ' by ' + esc(MY.owner) : ''}</p>` : ''}<p class="mut">Only you can see this. Hide anything you'd rather keep to yourself; hidden songs never leave your phone.</p>
       <div class="trows">${rows}</div>
       <div class="row end"><button class="btn" data-act="sheetClose">Cancel</button><button class="btn p" data-act="sendReview" ${vis >= 3 ? '' : 'disabled'}>Load ${vis} songs</button></div>
     </div></div>`;
@@ -645,11 +668,12 @@ const act = {
   kick: el => { send({ t: 'kick', pid: el.dataset.id }); return 'skip'; },
   addBot: () => { send({ t: 'addBot' }); toast('Adding a bot…'); return 'skip'; },
   spotify: () => { spotifyLogin(); return 'skip'; },
+  playlist: () => { UI.sheet = { mode: 'playlist', url: '', loading: false, error: '' }; },
   pick: () => { UI.sheet = { mode: 'pick', q: '', results: [], picks: [], loading: false }; },
   review: () => { UI.sheet = { mode: 'review' }; },
   sheetClose: () => { UI.sheet = null; },
   hide: el => { const id = el.dataset.id; MY.hidden = MY.hidden.includes(id) ? MY.hidden.filter(x => x !== id) : [...MY.hidden, id]; saveMy(); },
-  sendReview: () => { const list = MY.tracks.filter(t => !MY.hidden.includes(t.id)); send({ t: 'tracks', source: 'spotify', tracks: list }); if (list.length >= 50) award('digger'); UI.sheet = null; toast("Crate loaded. You're in."); },
+  sendReview: () => { const list = MY.tracks.filter(t => !MY.hidden.includes(t.id)); const src = MY.source === 'playlist' ? 'playlist' : 'spotify'; send({ t: 'tracks', source: src, tracks: list }); if (src === 'spotify' && list.length >= 50) award('digger'); UI.sheet = null; toast("Crate loaded. You're in."); },
   pAdd: el => { const t = UI.sheet.results[+el.dataset.i]; if (t && UI.sheet.picks.length < 10) UI.sheet.picks.push(t); },
   pDel: el => { UI.sheet.picks.splice(+el.dataset.i, 1); },
   sendPicks: () => { send({ t: 'tracks', source: 'manual', tracks: UI.sheet.picks }); MY = { tracks: [], hidden: [] }; saveMy(); UI.sheet = null; toast("Crate loaded. You're in."); },
@@ -683,6 +707,12 @@ document.addEventListener('submit', e => {
     const n = needName(); if (!n) return;
     send({ t: 'join', code, pid: ID.pid, key: ID.key, name: n, avatar: PROFILE.avatar });
   }
+  if (f === 'playlist') {
+    const url = document.getElementById('listIn').value.trim(); if (!url) return;
+    const req = UI.sheet.req = (UI.sheet.req || 0) + 1;
+    UI.sheet.url = url; UI.sheet.loading = true; UI.sheet.error = ''; send({ t: 'playlist', url }); UI.key = ''; render();
+    setTimeout(() => { if (UI.sheet?.mode === 'playlist' && UI.sheet.loading && UI.sheet.req === req) { UI.sheet.loading = false; UI.sheet.error = 'No answer from the server. Try again.'; UI.key = ''; render(); } }, 15000);
+  }
   if (f === 'search') {
     const q = document.getElementById('searchIn').value.trim(); if (!q) return;
     UI.sheet.q = q; UI.sheet.loading = true; send({ t: 'search', q }); UI.key = ''; render();
@@ -694,6 +724,7 @@ document.addEventListener('input', e => {
   if (id === 'edName' && UI.editor) UI.editor.name = e.target.value;
   if (id === 'codeIn') { e.target.value = e.target.value.toUpperCase().replace(/[^A-Z]/g, ''); UI.joinCode = e.target.value; }
   if (id === 'searchIn' && UI.sheet) UI.sheet.q = e.target.value;
+  if (id === 'listIn' && UI.sheet) UI.sheet.url = e.target.value;
 });
 document.addEventListener('change', e => {
   const k = e.target.dataset.change;

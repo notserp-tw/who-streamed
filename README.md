@@ -10,6 +10,7 @@ A neon pixel-art party game. Everyone joins a room on their own phone, connects 
 - Timed voting with live "who's voted" status, speed bonus, ghost bonus for the owner if nobody guesses them
 - Private swaps: when your song comes up, only you get a few seconds to swap it out (2 per game)
 - Reveal screen, live scoreboard, word reactions, final podium with awards
+- Three ways to bring songs: Spotify login (5 allowlisted accounts), a link to any public playlist (no login, no limit), or picking songs by hand
 - Hidden songs never leave the player's phone; the server only stores what each player chose to share
 
 ## What you need
@@ -26,7 +27,7 @@ A neon pixel-art party game. Everyone joins a room on their own phone, connects 
 3. Under **User Management**, add the Spotify email of every player who will log in with Spotify. Spotify's Development Mode allows 5 accounts. Everyone else can join with "Pick songs".
 4. Copy the **Client ID** and **Client secret**.
 
-The secret is optional but recommended: it powers song search for players without Spotify, and the "Add a bot" button. It stays on the server and is never sent to players.
+The secret is optional but recommended: it powers playlist links and song search for players who can't log in, and the "Add a bot" button. It stays on the server and is never sent to players.
 
 ## 2. Run it locally
 
